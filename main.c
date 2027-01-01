@@ -135,8 +135,8 @@ int main() {
         // Повороты стрелками Влево/Вправо и взгляд вверх/вниз на W/S
         if (key_down(d, km, XK_Left))  yaw += 0.055f;
         if (key_down(d, km, XK_Right)) yaw -= 0.055f;
-        if (key_down(d, km, XK_w)) pitch += 0.045f;
-        if (key_down(d, km, XK_s)) pitch -= 0.045f;
+        if (key_down(d, km, XK_s)) pitch += 0.045f;
+        if (key_down(d, km, XK_w)) pitch -= 0.045f;
         if (pitch >  0.85f) pitch =  0.85f;
         if (pitch < -0.85f) pitch = -0.85f;
 
