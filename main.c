@@ -23,27 +23,21 @@ static inline float fabsf_fast(float x) {
     return x < 0.0f ? -x : x;
 }
 
-// Точная копия хэша и геометрии из GLSL-шейдера для проверки коллизий
-static int collides(float x, float y, float z) {
-    if (y < 1.0f) return 1; // Пол (земля/дорога)
-
+// Возвращает высоту поверхности под точкой (x, z): 0.0 для дороги или высоту крыши дома
+static float surface_h(float x, float z) {
     float idx = ffloor(x / 6.0f);
     float idz = ffloor(z / 6.0f);
 
-    // fract(sin(dot(id, vec2(127.1, 311.7))) * 43758.5)
     float s = fsin(idx * 127.1f + idz * 311.7f) * 43758.5f;
     float r = s - ffloor(s);
-
-    if (r <= 0.25f) return 0; // Широкий проспект без здания
-
-    float bh = 3.0f + r * 16.0f; // Высота конкретного небоскрёба
-    if (y > bh + 0.6f) return 0; // Камера летит выше крыши
+    if (r <= 0.25f) return 0.0f;
 
     float lcx = x - idx * 6.0f - 3.0f;
     float lcz = z - idz * 6.0f - 3.0f;
-
-    // 1.8 (половина ширины дома) + 0.55 (радиус камеры) = 2.35
-    return (fabsf_fast(lcx) < 2.35f && fabsf_fast(lcz) < 2.35f);
+    if (fabsf_fast(lcx) < 2.35f && fabsf_fast(lcz) < 2.35f) {
+        return 3.0f + r * 16.0f;
+    }
+    return 0.0f;
 }
 
 static int key_down(Display* d, char km[32], KeySym ks) {
@@ -53,8 +47,8 @@ static int key_down(Display* d, char km[32], KeySym ks) {
 
 static const char* FS =
 "#version 120\n"
-"uniform vec4 u;"
-"uniform vec3 p;"
+"uniform vec4 u;" // xy = разрешение, z = время, w = yaw (рыскание)
+"uniform vec4 p;" // xyz = позиция ховеркара, w = roll (крен при повороте)
 "float hsh(vec2 q){return fract(sin(dot(q,vec2(127.1,311.7)))*43758.5);}"
 "float map(vec3 q){"
     "vec2 id=floor(q.xz/6.);"
@@ -68,8 +62,10 @@ static const char* FS =
 "}"
 "void main(){"
     "vec2 uv=(gl_FragCoord.xy*2.-u.xy)/u.y;"
+    "float cr=cos(p.w),sr=sin(p.w);"
+    "uv=mat2(cr,-sr,sr,cr)*uv;" // Крен камеры при виражах ховеркара
     "float c=cos(u.w),s=sin(u.w);"
-    "vec3 ro=p,rd=normalize(vec3(uv.x,uv.y-.12,-1.4));"
+    "vec3 ro=p.xyz,rd=normalize(vec3(uv.x,uv.y-.12,-1.4));"
     "rd.xz=mat2(c,-s,s,c)*rd.xz;"
     "float t=0.,d;"
     "for(int i=0;i<96;i++){"
@@ -114,7 +110,7 @@ int main() {
 
     Window w = XCreateWindow(d, r, 0, 0, 800, 600, 0, vi->depth,
                              InputOutput, vi->visual, CWColormap | CWEventMask, &swa);
-    XStoreName(d, w, "4K Cyberpunk City [WASD | Space/Shift | ESC]");
+    XStoreName(d, w, "4K Hovercar [WASD: Thrust/Turn | Space/Shift: Hover | ESC]");
     XMapWindow(d, w);
 
     Atom wm = XInternAtom(d, "WM_DELETE_WINDOW", 0);
@@ -126,8 +122,11 @@ int main() {
     GLint loc_u = glGetUniformLocation(prg, "u");
     GLint loc_p = glGetUniformLocation(prg, "p");
 
-    // Стартуем на проспекте (x=0, z=0), чтобы не появиться внутри дома
-    float px = 0.0f, py = 7.5f, pz = 0.0f, yaw = 0.0f, time = 0.0f, W = 800.0f, H = 600.0f;
+    // Координаты, векторы скорости, угловая скорость и крен
+    float px = 0.0f, py = 4.0f, pz = 0.0f;
+    float vx = 0.0f, vy = 0.0f, vz = 0.0f;
+    float yaw = 0.0f, vyaw = 0.0f, roll = 0.0f;
+    float time = 0.0f, W = 800.0f, H = 600.0f;
     char km[32];
 
     for (;;) {
@@ -144,24 +143,58 @@ int main() {
 
         XQueryKeymap(d, km);
         if (key_down(d, km, XK_Escape)) return 0;
-        if (key_down(d, km, XK_a)) yaw += 0.045f;
-        if (key_down(d, km, XK_d)) yaw -= 0.045f;
 
+        // Плавный поворот с инерцией и креном корпуса (roll)
+        float turn_in = 0.0f;
+        if (key_down(d, km, XK_a)) turn_in += 1.0f;
+        if (key_down(d, km, XK_d)) turn_in -= 1.0f;
+        vyaw = vyaw * 0.84f + turn_in * 0.0085f;
+        yaw += vyaw;
+        roll = roll * 0.88f + turn_in * 0.025f; // Наклон камеры в сторону поворота
+
+        // Тяга двигателей вперёд/назад (W/S)
         float fx = -fsin(yaw), fz = -fsin(yaw + 1.570796f);
-        float dx = 0.0f, dy = 0.0f, dz = 0.0f;
+        float thrust = 0.0f;
+        if (key_down(d, km, XK_w)) thrust += 0.026f;
+        if (key_down(d, km, XK_s)) thrust -= 0.018f;
 
-        if (key_down(d, km, XK_w)) { dx += fx * 0.35f; dz += fz * 0.35f; }
-        if (key_down(d, km, XK_s)) { dx -= fx * 0.35f; dz -= fz * 0.35f; }
-        if (key_down(d, km, XK_space))   dy += 0.25f;
-        if (key_down(d, km, XK_Shift_L)) dy -= 0.25f;
+        vx = vx * 0.955f + fx * thrust;
+        vz = vz * 0.955f + fz * thrust;
 
-        // Раздельная проверка коллизий по осям X, Y, Z для плавного скольжения вдоль стен
-        if (!collides(px + dx, py, pz)) px += dx;
-        if (!collides(px, py, pz + dz)) pz += dz;
-        if (!collides(px, py + dy, pz)) py += dy;
+        // Вертикальная физика: гравитация + тяга антиграва + воздушная подушка над поверхностью
+        vy -= 0.011f; // Гравитация
+        if (key_down(d, km, XK_space))   vy += 0.028f; // Подъём
+        if (key_down(d, km, XK_Shift_L)) vy -= 0.018f; // Снижение
+
+        float floor_h = surface_h(px, pz);
+        float hover_target = floor_h + 2.2f; // Высота парения воздушной подушки
+        if (py < hover_target) {
+            vy += (hover_target - py) * 0.035f; // Упругое отталкивание от дороги или крыши
+        }
+        vy *= 0.92f; // Вертикальное демпфирование
+
+        // Столкновения со стенами зданий с упругим отскоком
+        if (py < surface_h(px + vx, pz) - 0.35f) {
+            vx = -vx * 0.55f; // Отскок по X
+        } else {
+            px += vx;
+        }
+
+        if (py < surface_h(px, pz + vz) - 0.35f) {
+            vz = -vz * 0.55f; // Отскок по Z
+        } else {
+            pz += vz;
+        }
+
+        py += vy;
+        float min_y = surface_h(px, pz) + 0.75f;
+        if (py < min_y) {
+            py = min_y;
+            if (vy < 0.0f) vy = -vy * 0.3f;
+        }
 
         glUniform4f(loc_u, W, H, time += 0.016f, yaw);
-        glUniform3f(loc_p, px, py, pz);
+        glUniform4f(loc_p, px, py, pz, roll);
 
         glRects(-1, -1, 1, 1);
         glXSwapBuffers(d, w);
