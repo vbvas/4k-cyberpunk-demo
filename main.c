@@ -14,6 +14,38 @@ static float fsin(float x) {
     return 0.225f * (y * (y < 0 ? -y : y) - y) + y;
 }
 
+static inline float ffloor(float x) {
+    int i = (int)x;
+    return (x < (float)i) ? (float)(i - 1) : (float)i;
+}
+
+static inline float fabsf_fast(float x) {
+    return x < 0.0f ? -x : x;
+}
+
+// Точная копия хэша и геометрии из GLSL-шейдера для проверки коллизий
+static int collides(float x, float y, float z) {
+    if (y < 1.0f) return 1; // Пол (земля/дорога)
+
+    float idx = ffloor(x / 6.0f);
+    float idz = ffloor(z / 6.0f);
+
+    // fract(sin(dot(id, vec2(127.1, 311.7))) * 43758.5)
+    float s = fsin(idx * 127.1f + idz * 311.7f) * 43758.5f;
+    float r = s - ffloor(s);
+
+    if (r <= 0.25f) return 0; // Широкий проспект без здания
+
+    float bh = 3.0f + r * 16.0f; // Высота конкретного небоскрёба
+    if (y > bh + 0.6f) return 0; // Камера летит выше крыши
+
+    float lcx = x - idx * 6.0f - 3.0f;
+    float lcz = z - idz * 6.0f - 3.0f;
+
+    // 1.8 (половина ширины дома) + 0.55 (радиус камеры) = 2.35
+    return (fabsf_fast(lcx) < 2.35f && fabsf_fast(lcz) < 2.35f);
+}
+
 static int key_down(Display* d, char km[32], KeySym ks) {
     KeyCode kc = XKeysymToKeycode(d, ks);
     return (km[kc >> 3] & (1 << (kc & 7))) != 0;
@@ -37,7 +69,7 @@ static const char* FS =
 "void main(){"
     "vec2 uv=(gl_FragCoord.xy*2.-u.xy)/u.y;"
     "float c=cos(u.w),s=sin(u.w);"
-    "vec3 ro=vec3(p.x,7.5,p.z),rd=normalize(vec3(uv.x,uv.y-.12,-1.4));"
+    "vec3 ro=p,rd=normalize(vec3(uv.x,uv.y-.12,-1.4));"
     "rd.xz=mat2(c,-s,s,c)*rd.xz;"
     "float t=0.,d;"
     "for(int i=0;i<96;i++){"
@@ -82,7 +114,7 @@ int main() {
 
     Window w = XCreateWindow(d, r, 0, 0, 800, 600, 0, vi->depth,
                              InputOutput, vi->visual, CWColormap | CWEventMask, &swa);
-    XStoreName(d, w, "4K Cyberpunk City [WASD | ESC]");
+    XStoreName(d, w, "4K Cyberpunk City [WASD | Space/Shift | ESC]");
     XMapWindow(d, w);
 
     Atom wm = XInternAtom(d, "WM_DELETE_WINDOW", 0);
@@ -94,7 +126,8 @@ int main() {
     GLint loc_u = glGetUniformLocation(prg, "u");
     GLint loc_p = glGetUniformLocation(prg, "p");
 
-    float px = 0, pz = 0, yaw = 0, time = 0, W = 800, H = 600;
+    // Стартуем на проспекте (x=0, z=0), чтобы не появиться внутри дома
+    float px = 0.0f, py = 7.5f, pz = 0.0f, yaw = 0.0f, time = 0.0f, W = 800.0f, H = 600.0f;
     char km[32];
 
     for (;;) {
@@ -115,11 +148,20 @@ int main() {
         if (key_down(d, km, XK_d)) yaw -= 0.045f;
 
         float fx = -fsin(yaw), fz = -fsin(yaw + 1.570796f);
-        if (key_down(d, km, XK_w)) { px += fx * 0.35f; pz += fz * 0.35f; }
-        if (key_down(d, km, XK_s)) { px -= fx * 0.35f; pz -= fz * 0.35f; }
+        float dx = 0.0f, dy = 0.0f, dz = 0.0f;
+
+        if (key_down(d, km, XK_w)) { dx += fx * 0.35f; dz += fz * 0.35f; }
+        if (key_down(d, km, XK_s)) { dx -= fx * 0.35f; dz -= fz * 0.35f; }
+        if (key_down(d, km, XK_space))   dy += 0.25f;
+        if (key_down(d, km, XK_Shift_L)) dy -= 0.25f;
+
+        // Раздельная проверка коллизий по осям X, Y, Z для плавного скольжения вдоль стен
+        if (!collides(px + dx, py, pz)) px += dx;
+        if (!collides(px, py, pz + dz)) pz += dz;
+        if (!collides(px, py + dy, pz)) py += dy;
 
         glUniform4f(loc_u, W, H, time += 0.016f, yaw);
-        glUniform3f(loc_p, px, 7.5f, pz);
+        glUniform3f(loc_p, px, py, pz);
 
         glRects(-1, -1, 1, 1);
         glXSwapBuffers(d, w);
